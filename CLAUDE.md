@@ -594,6 +594,25 @@ devolve o site ao ar, imprimindo o comando de rollback.
 aplicada não volta sozinha. Migration destrutiva (drop de coluna/tabela) exige restaurar o
 dump — por isso o backup é o primeiro passo, não o último.
 
+### Primeiro acesso em produção
+
+```bash
+php artisan odontys:criar-admin
+```
+
+**Nunca `db:seed` em produção.** O `DatabaseSeeder` é ferramenta de desenvolvimento: cria um
+admin com senha trivial, e admin da plataforma enxerga todas as clínicas e todos os
+prontuários. Ele agora lança exceção se `APP_ENV=production`.
+
+Além disso, seeder depende de `fake()`, que vem do `fakerphp/faker` em **require-dev** — num
+servidor instalado com `composer install --no-dev` a função nem existe, e o erro que aparece
+(`Call to undefined function Database\Factories\fake()`) não deixa óbvio que o problema real
+é estar usando a ferramenta errada.
+
+`odontys:criar-admin` pede a senha interativamente (nunca como argumento de linha de comando,
+que ficaria no `~/.bash_history` e apareceria no `ps`), exige 12 caracteres e confirmação, e
+cria o usuário com `role=admin` e `clinic_id=null`.
+
 ## Comandos
 
 ```bash
