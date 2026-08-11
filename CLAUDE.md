@@ -1,0 +1,602 @@
+# ERP Odontys
+
+ERP para clínica odontológica. Multi-clínica: o admin da plataforma gerencia as clínicas
+contratantes; cada clínica só enxerga os próprios dados. Os módulos de **Agenda** e
+**Financeiro** são liberados por contrato, clínica a clínica.
+
+> **Este arquivo é o mapa do projeto.** Sempre que o código mudar de forma relevante
+> (schema, módulo novo, regra de negócio, decisão de arquitetura), atualize-o na mesma
+> tarefa — é ele que mantém o contexto entre sessões.
+
+## Stack
+
+PHP 8.4 · Laravel 13 · Livewire 3 (+ Volt na autenticação) · Filament 4 (painel admin) ·
+Tailwind · DomPDF (`barryvdh/laravel-dompdf`) · SQLite em dev
+(`database/database.sqlite`) · Herd (`erp-odontys.test`).
+
+---
+
+## Os três níveis de acesso
+
+`users.role` — enum `admin` | `clinic_admin` | `operator`.
+
+| Papel | Onde entra | Enxerga |
+|---|---|---|
+| `admin` | Painel Filament (`/admin`) **e** o app | Todas as clínicas |
+| `clinic_admin` | App | Só a própria clínica |
+| `operator` | App | Só a própria clínica |
+
+**Um usuário pertence a exatamente uma clínica** (`users.clinic_id`, nullable — admin não
+tem clínica). Havia uma pivot `clinic_user` (muitos-para-muitos) que foi removida por não
+refletir a realidade do produto.
+
+Não existe cadastro público: a rota `/register` foi removida deliberadamente. Usuários são
+provisionados pelo admin no Filament.
+
+Pelo mesmo motivo, **autoexclusão de conta em `/profile` está desativada** (`abort(403)` no
+`deleteUser`, não só o botão escondido). Quem cria o acesso é quem encerra. Sem isso o último
+admin da plataforma podia se apagar e trancar todo mundo fora do `/admin` — trava que o
+`UserResource` tem e que essa tela contornava.
+
+---
+
+## As duas travas de acesso (e por que são separadas)
+
+### 1. Contrato ativo — `EnsureClinicSubscriptionIsActive`
+
+`clinics.signature_status` (`active`/`expired`/`blocked`) + `clinics.expires_at`.
+`Clinic::hasActiveSubscription()` decide; o middleware `subscription.active` protege todas
+as rotas do app e redireciona para `/assinatura-bloqueada`.
+
+**Detalhe crítico:** o middleware também está registrado como *persistent middleware* do
+Livewire em `AppServiceProvider`. Sem isso, a checagem valeria só no carregamento da página —
+ações do Livewire (`POST /livewire/update`) não passam pelos middlewares das rotas, e uma
+clínica bloqueada continuaria gravando dados por uma aba já aberta. E como um middleware que
+*retorna* redirect não interrompe o Livewire, ele usa `abort()` quando detecta o header
+`X-Livewire`. Coberto por `SubscriptionBlocksLivewireActionsTest`.
+
+### 2. Módulo contratado — `clinics.has_scheduling` / `has_financial`
+
+Checado direto nos componentes: `abort_if(! $user->isAdmin() && ! $user->clinic?->has_financial, 403)`.
+Também esconde os grupos correspondentes da sidebar.
+
+Admin nunca é barrado por nenhuma das duas.
+
+**Onde cada coisa mora** — a divisa não é óbvia e já foi movida uma vez:
+
+| Módulo | O que inclui |
+|---|---|
+| `has_scheduling` | Agenda, Procedimentos **e todo o Estoque**: Produtos, Compras, Fornecedores, a receita de materiais e a baixa por consumo |
+| `has_financial` | Orçamentos, Entradas, Saídas, Categorias, Dashboard, relatório PDF — **e a despesa gerada pela compra** |
+
+Estoque ficou com a agenda porque é **operacional, não financeiro**: o material sai da
+prateleira porque o atendimento aconteceu, não porque o dinheiro entrou — a mesma razão que
+tirou a baixa de dentro do faturamento (ver `MaterialWriteOff`).
+
+O detalhe que faz isso funcionar: **`Compras` é o único caminho pelo qual o estoque sobe**
+(`current_stock` só é editável na criação do produto). Se Compras tivesse ficado no
+financeiro, uma clínica só com agenda veria o saldo descer a cada atendimento sem nunca
+conseguir repor — o módulo nasceria quebrado. Então a compra sempre registra a entrada, e o
+que depende de `has_financial` é só o `Expense` (`Compras\Create::launchesExpense()`).
+`expenses.product_purchase_id` é nullable, então compra sem despesa é estado previsto no
+schema, não brecha.
+
+Pacientes e prontuário não têm trava de módulo — são o núcleo do produto.
+
+---
+
+## Padrão de segurança (seguir em todo componente novo)
+
+Toda propriedade pública de um componente Livewire é adulterável por request forjada, mesmo
+que não exista input para ela na tela. O padrão aplicado em todo o app:
+
+1. **Policy** por model (`admin || user.clinic_id === model.clinic_id`) — chamada em
+   `mount()` **e** de novo na ação de gravar.
+2. **`clinic_id` nunca vem do cliente para não-admin** — sempre `$user->clinic_id` (no
+   create) ou `$model->clinic_id` (no update).
+3. **Todo FK recebido é reconfirmado contra a clínica resolvida** antes de gravar
+   (`Procedure::where('clinic_id', $clinicId)->where('id', $x)->exists()`).
+4. **`#[Locked]`** em ids de registro (`$customerId`, `$scheduleId`…).
+5. **Listas fechadas** para dado clínico — dente, face e status validados contra
+   `App\Support\Dentition`, nunca string livre.
+
+Distinção que importa: `abort()` é para adulteração; esquecimento do usuário é erro de
+validação no campo. (Já erramos isso uma vez — paciente não selecionado derrubava a página
+com 422 em vez de mostrar mensagem no campo.)
+
+**Policy e trava de módulo são perguntas diferentes, e as duas precisam estar no `mount()`.**
+A policy responde "esse registro é da minha clínica?"; a trava responde "essa clínica
+contratou isso?". Uma varredura achou 4 telas de `Edit` com policy mas sem trava de módulo
+(`Entradas`, `Saidas`, `CategoriasFinanceiras`, `Procedimentos`, além de `Produtos` e
+`Fornecedores` já corrigidas antes): o `Index` barrava, mas a URL direta de edição passava.
+Coberto por `SegurancaTest`.
+
+**Componente Volt continua endereçável por `/livewire/update` mesmo sem estar em tela
+nenhuma.** Tirar o botão da view não protege nada — a trava tem que ser `abort()` no método.
+
+---
+
+## Modelo de dados
+
+Tudo que é da clínica tem `clinic_id`. Relações principais:
+
+```
+Clinic ──< User
+       ──< Customer ──< PatientSchedule ──< ToothRecord
+       │              ──< ToothRecord      ──o Revenue (1:1)
+       │              ──< Revenue          ──o TreatmentPlanItem (1:1)
+       │              ──< TreatmentPlan ──< TreatmentPlanItem
+       │                               └──o Revenue (1:1)
+       ──< Procedure ──< PatientSchedule
+       │             ──< TreatmentPlanItem
+       ──< Product ──< ProductPurchase ──o Expense (1:1)
+       │            ──< ProductConsumption ──o PatientSchedule
+       │            ──o Procedure (pivot procedure_product: a receita do procedimento)
+       ──< Supplier ──< Expense
+       ──< FinancialCategory ──< Revenue, Expense
+
+Revenue ──< Installment >── Expense   (revenue_id / expense_id, exatamente um preenchido)
+```
+
+`leads` é a única tabela fora desse desenho: são contatos da landing pública, ainda sem
+clínica. Quando o contrato fecha, o lead vira `Clinic` e guarda o vínculo em
+`leads.clinic_id` (ver Painel Admin › Interesses).
+
+### Vínculos 1:1 que travam duplicidade no banco
+
+- `revenues.patient_schedule_id` — **unique**. Um agendamento só pode ser faturado uma vez.
+- `expenses.product_purchase_id` — **unique**. Uma compra gera uma despesa só.
+- `treatment_plans.revenue_id` — **unique**. Um orçamento aprovado gera uma entrada só.
+- `treatment_plans (clinic_id, number)` — **unique**. O número que o paciente vê no documento
+  é sequencial dentro da clínica; a unique faz uma corrida falhar alto em vez de duplicar.
+
+### Parcelas
+
+`Revenue` e `Expense` usam o trait `HasInstallments`; `installments` aponta pra um dos dois
+via `revenue_id`/`expense_id`. Ver a seção de Parcelamento no módulo Financeiro.
+
+### Regras embutidas nos models
+
+- `Customer::isMinor()` — < 18 anos, exige responsável legal (`guardian_name/cpf/phone`).
+- `Customer::suggestedDentition()` — qual arcada abrir no odontograma. **Não usa
+  `isMinor()`**: "menor de 18" é o critério do responsável legal, não o da dentição — aos 16
+  a permanente já está completa. A régua é decídua < 6 anos.
+- `PatientSchedule::endsAt()` — fim = início + `duration_minutes` (não há coluna de fim,
+  para não dessincronizar).
+- `Expense::isOverdue()` — `pending` + `due_date` no passado. O status "Vencida" é calculado
+  na hora, não persistido: não precisa de cron.
+- `Product::isLowStock()` — `current_stock <= minimum_stock`.
+- `Product::isNegativeStock()` — saldo abaixo de zero. Não é "acabou": é o consumo registrado
+  tendo passado do cadastrado, ou seja, sistema e prateleira divergiram.
+
+---
+
+## Onde mora a lógica compartilhada
+
+Antes de escrever regra nova, olhe aqui — o padrão do projeto é ter **uma** implementação de
+cada conta, usada por todas as telas.
+
+| Classe | Responsabilidade |
+|---|---|
+| `App\Support\InstallmentPlan` | gera o plano de parcelas (centavos, vencimento, entrada) |
+| `App\Support\MonthlyReport` | todos os números do mês — dashboard **e** PDF |
+| `App\Support\Dentition` | arcadas, faces, tipo de dente, status e rótulos (FDI) |
+| `App\Support\Quantity` | formata quantidade decimal sem casa desnecessária |
+| `App\Support\MaterialWriteOff` | baixa dos materiais ao **concluir** o atendimento; idempotente |
+| `App\Models\Concerns\HasInstallments` | `installments()`, geração e `recalculateStatus()` — `Revenue` e `Expense` |
+| `App\Livewire\Concerns\SearchesCustomers` | busca de paciente já limitada à clínica |
+| `App\Livewire\Concerns\ManagesProcedureMaterials` | receita do procedimento; revalida os produtos contra a clínica e **soma duplicados** em vez de deixar o `sync()` sobrescrever |
+| `App\Livewire\Concerns\ManagesTreatmentPlanItems` | itens do orçamento, pendências do odontograma e totais — compartilhado por Create e Edit |
+
+---
+
+## Módulos
+
+### Pacientes — `/clientes`
+Listagem + cadastro (wizard de 3 passos, com passo de responsável legal para menores) +
+**prontuário** em `/clientes/{id}`.
+
+O prontuário é um componente pai (`Clientes\Prontuario`) com abas, cada uma um componente
+Livewire próprio — trocar de aba não recarrega nem perde o estado das outras. Aba corrente
+vai na URL (`?aba=`).
+
+- **Dados** — o formulário de cadastro
+- **Histórico Clínico** — todas as passagens do paciente, com `clinical_evolution` editável inline
+- **Odontograma** — abaixo
+- **Orçamentos** — só aparece com `has_financial`; ver o módulo de Orçamento
+
+### Odontograma
+Registro **por face do dente** (vestibular, lingual, mesial, distal, oclusal/incisal),
+notação FDI. `App\Support\Dentition` centraliza arcadas, faces, tipo do dente e rótulos —
+usado pela view, pela validação e pelos testes.
+
+**Decisão de arquitetura:** existia `customers.odontogram_state` (JSON), removido. Um JSON
+guarda só o estado atual — não diz quem marcou, quando, nem por qual procedimento. Prontuário
+é registro clínico, então cada mudança é uma linha nova em `tooth_records`, e o **estado
+atual de uma face é o registro mais recente dela** (derivado em memória; são poucas dezenas
+de linhas por paciente). O histórico vem de graça e aparece no painel lateral.
+
+Cores: **vermelho = a tratar, azul = tratado** (convenção odontológica brasileira).
+O componente `<x-tooth>` desenha silhueta anatômica (por tipo: incisivo/canino/pré-molar/
+molar) + quadrado de faces clicável. A silhueta muda de cor conforme o dente tenha pendência,
+para dar leitura rápida da arcada.
+
+### Agenda — `/agendamentos`
+Grade semanal, um profissional por vez, montada em Blade/Tailwind puro (sem lib de
+calendário). Blocos posicionados por `top`/`height` proporcionais ao horário e duração.
+Estado (semana, profissional) na URL via `#[Url]`.
+
+**Conflito de horário** é validado na aplicação: ao salvar, procura agendamento do mesmo
+profissional, no mesmo dia, com status ≠ `Cancelled`, cujo intervalo sobreponha.
+
+**"Faturar e Finalizar"** — painel inline no Edit que, numa transação, cria a `Revenue` e
+marca o agendamento como `Completed`. Valor pré-preenchido do procedimento mas editável
+(pode haver desconto); categoria "Atendimento" criada automaticamente se não existir. Some
+quando já faturado, e depois de faturado não se pode voltar o status para "em aberto".
+
+Botão **"Emitir NF · Via GOV"** no topo é só um atalho externo pro portal gov.br
+(`sso.acesso.gov.br`), sem integração nenhuma com o sistema — abre em nova aba, com
+`rel="noopener"`.
+
+`/procedimentos` — catálogo da clínica; `duration_minutes` pré-preenche a duração ao agendar,
+e a lista de materiais define o que sai do estoque ao concluir (ver Financeiro › Baixa
+automática de material).
+
+A receita de materiais segue a mesma trava da tela (`has_scheduling`), porque estoque mora
+com a agenda — ver "Onde cada coisa mora".
+
+A trava vale **também no servidor**, por um motivo específico: se a clínica montou a receita
+com o módulo ativo e depois perdeu o contrato, `sincronizarMateriais()` não pode rodar — um
+`materiais: []` vindo de request forjada faria o `sync()` **apagar a receita em silêncio**.
+Sem módulo, a receita fica intocável: nem lida, nem escrita.
+
+### Financeiro — só com `has_financial`
+
+#### Orçamento / plano de tratamento — `/orcamentos`
+
+A peça que faltava no meio do fluxo do paciente: o dentista examinava, marcava as faces como
+"a tratar" no odontograma, e o sistema não tinha mais nada até alguém criar um agendamento
+solto e faturar no fim. O orçamento é **o que foi combinado com o paciente**, e liga os três
+módulos: sai do odontograma, usa o catálogo de procedimentos com preço, e aprovado vira
+entrada parcelada.
+
+`treatment_plans` (o documento) + `treatment_plan_items` (as linhas).
+
+**O preço congela no item.** `unit_price` é copiado de `procedure.base_price` no momento em
+que o item entra, nunca lido por join — reajustar a tabela mês que vem não pode mudar um
+orçamento já apresentado. Mesma lógica que fez o dinheiro morar na parcela. `procedure_id` é
+`nullOnDelete` e `description` é copiada junto, então apagar o procedimento do catálogo não
+evapora a linha. Itens avulsos (sem procedimento) são permitidos: nem tudo está no catálogo.
+
+`items_total`, `discount_amount` e `total_amount` ficam **persistidos no pai**, recalculados
+por `recalculateTotals()` quando os itens mudam — a listagem e o PDF leem um número só. O
+desconto é validado contra a soma dos itens: desconto maior geraria `Revenue` negativa.
+
+**"Vencido" é derivado**, não persistido: `draft` + `valid_until` no passado. Não precisa de
+cron e não dessincroniza — a mesma escolha do `Expense::isOverdue()`. Por isso o filtro da
+listagem traduz "vencido" em SQL em vez de existir como valor de `status` (que tem só
+`draft`/`approved`/`rejected`).
+
+**Aprovar gera a entrada; não gera os agendamentos.** Agendar exige profissional e horário, e
+a agenda valida conflito — criar N agendamentos no chute produziria choque de horário ou uma
+pilha de blocos errados. Cada item ganha um botão "Agendar" que abre o `Agendamentos\Create`
+pré-preenchido (`?plan_item=`) e amarra `patient_schedule_id` no item ao salvar.
+
+**A trava que importa: não faturar duas vezes.** Se o orçamento já gerou a `Revenue`, o
+agendamento nascido dele não pode passar por "Faturar e Finalizar" — seriam duas entradas pro
+mesmo dinheiro. `PatientSchedule::billedInTreatmentPlan()` responde isso e `canBill()` fica
+falso; a tela mostra o orçamento de origem. Foi essa trava que obrigou a baixa de estoque a
+sair do faturamento (ver Baixa automática de material).
+
+Depois de aprovado, valores e itens ficam **somente leitura** — alterá-los reescreveria caixa
+de parcela que pode já estar paga. O caminho é estornar e refazer, igual às Entradas.
+
+**O odontograma alimenta o Create:** as faces `planned` do paciente aparecem como pendências
+com checkbox, trazendo dente, face, procedimento e preço. Usa a mesma derivação da aba
+(estado = registro mais recente da face), e some da lista quando a face já está no orçamento.
+
+**PDF em `/orcamentos/{plan}.pdf`** — é o único artefato do sistema que sai da clínica na mão
+do paciente: procedimentos com dente e valor, desconto, total, as parcelas (quando já
+aprovado), validade e linha de assinatura. A clínica sai do próprio plano, sem parâmetro na
+URL pra forjar.
+
+Numeração **sequencial por clínica** (`number`), gerada dentro da transação de criação.
+
+#### Parcelamento: o dinheiro mora na parcela, não no lançamento
+
+**Toda entrada e toda saída tem parcelas** — à vista é 1 parcela. `installments` é a tabela
+com o dado real: valor, vencimento, situação e data de quitação de cada uma.
+
+O lançamento pai (`Revenue`/`Expense`) guarda só o que descreve o negócio: `total_amount`,
+`installments_count`, `payment_plan`, `description`. Não tem mais `due_date`,
+`payment_date` nem `installment_amount` — mantê-los nos dois lugares divergiria na primeira
+edição. O `status` do pai é **derivado**: `recalculateStatus()` é chamado por model event
+sempre que uma parcela muda, e ele só fica `paid` quando todas estiverem.
+
+Por que não relação polimórfica: `installments` tem `revenue_id` e `expense_id` (nullable,
+exatamente uma preenchida). Isso mantém `cascadeOnDelete` de verdade nos dois lados — parcela
+órfã em módulo financeiro é dado corrompido silencioso — e deixa o fluxo de caixa sair numa
+query só.
+
+**`App\Support\InstallmentPlan`** gera o plano e é a única conta de parcelamento do sistema
+(usada por Entradas, Saídas, faturamento de agendamento e compras). Duas regras não óbvias:
+- **A sobra de centavos fecha na última parcela.** 100 em 3x = 33,33 + 33,33 + 33,34. Sem
+  isso a soma não bate com o total e o relatório fecha errado por centavos.
+- **Vencimento mensal não estoura o mês.** 31/01 + 1 mês vence 28/02, não 03/03
+  (`addMonths()` do Carbon faria overflow).
+
+**Entrada/sinal é opcional**: quando informada, vira a parcela 1 e o saldo se divide nas
+demais. Em branco, é parcelamento simples — uma implementação cobre os dois casos.
+
+No formulário, **"Forma de Pagamento" é um select À vista / Parcelado** que controla a tela:
+à vista esconde nº de parcelas, entrada e prévia, e grava 1 parcela ignorando o que tivesse
+sobrado nesses campos. `payment_plan` é derivado ("À vista" / "Parcelado em 12x"), por isso
+não é editável no Edit.
+
+**Entradas** e **Saídas** listam **parcelas**, não lançamentos, ordenadas por vencimento e
+com "3/12" na linha — é a visão que responde "o que recebo/pago essa semana". Abrir a linha
+leva ao lançamento, que mostra o conjunto e quanto já foi quitado.
+
+Nos Edit, **valor e parcelamento não são editáveis**: alterá-los reescreveria histórico de
+caixa de parcela já paga. O caminho para corrigir é estornar e lançar de novo.
+
+As três datas seguem com significados distintos, agora na parcela:
+- `due_date` **Vencimento** — quando precisa pagar
+- `payment_date` **Pago em** — quando pagou de fato
+- `created_at` **Lançado em** — quando registrou no sistema
+
+Daí sai o status efetivo (Paga / Vencida / A Vencer), que é o filtro e o destaque central da
+tela.
+
+**Compras** (`ProductPurchase`) — uma ação só: registra a compra, soma no estoque **e** lança
+a saída financeira, tudo em transação. Sem `Edit` de propósito: compra lançada é histórico,
+editar quantidade mexeria em estoque retroativamente.
+
+A tela pertence ao **Estoque** (`has_scheduling`), não ao Financeiro: sem `has_financial` ela
+registra a entrada e para por aí, sem `Expense`, sem campos de vencimento/pagamento na tela.
+É o que permite uma clínica só com agenda repor material — ver "Onde cada coisa mora".
+
+**Produtos** — `current_stock` só é editável na criação (estoque inicial); depois muda por
+compra (entrada) ou consumo (saída), para manter o rastro.
+
+#### Estoque: quantidade é decimal, não inteiro
+
+`products.current_stock`/`minimum_stock`, `product_consumptions.quantity`,
+`product_purchases.quantity` e `procedure_product.quantity` são `decimal(12,3)`.
+
+O motivo: `products.unit` sempre permitiu kg/ml/cx. Comprar 3 kg de algodão e consumir 0,8 kg
+numa sessão com estoque inteiro truncaria 200 g silenciosamente — o pior tipo de erro, porque
+não avisa. Três casas cobrem grama e mililitro.
+
+`App\Support\Quantity::format()` exibe sem casa decimal desnecessária (3 un, 0,8 kg, 2,25 cx).
+
+#### Baixa automática de material — dispara por *concluir*, não por faturar
+
+Cada procedimento tem uma **receita** — quais materiais consome e quanto de cada (pivot
+`procedure_product`, editável no cadastro de Procedimentos). Ao **concluir** um atendimento,
+os materiais viram `ProductConsumption` e saem do `current_stock`.
+
+A regra vive em **`App\Support\MaterialWriteOff::forSchedule()`**. Isso já morou dentro de
+"Faturar e Finalizar", o que amarrava estoque a caixa — coisas diferentes: o material sai da
+prateleira porque **o atendimento aconteceu**, não porque o dinheiro entrou. A diferença ficou
+visível com o orçamento: um atendimento pago dentro de um orçamento aprovado é concluído sem
+faturar, e o material precisa sair do mesmo jeito.
+
+Faturar continua concluindo, então nada mudou nesse caminho; o que mudou é que "Concluir sem
+faturar" também dá baixa. A função é **idempotente** (não faz nada se o agendamento já tem
+consumo registrado) — sem isso os dois caminhos baixariam duas vezes o mesmo material.
+
+**Estoque insuficiente não bloqueia o faturamento.** O atendimento já aconteceu e o material já
+foi usado — travar aqui transformaria cadastro desatualizado em bloqueio de caixa. O saldo pode
+ficar negativo, e é isso que sinaliza a divergência: a listagem de Produtos mostra "Conferir
+contagem" em vermelho, distinto de "Estoque baixo".
+
+`product_consumptions` guarda `patient_schedule_id` e `procedure_id` — sem isso não dá pra
+responder "de onde saiu esse material?", que é a pergunta que sempre aparece quando o número
+não bate com a prateleira.
+
+O painel de faturamento lista o que vai sair e quanto resta de cada item antes de confirmar.
+
+Na listagem de Procedimentos, a coluna **Materiais** mostra a contagem (`withCount`, pra não
+carregar a receita de toda linha) e abre uma pré-visualização com consumo, estoque atual e
+**para quantos atendimentos o estoque ainda dá** — que é a leitura que o profissional
+realmente faz, em vez de deixá-lo dividir de cabeça.
+
+**Fornecedores**, **Categorias Financeiras** (tipo `revenue`/`expense`, compartilhadas).
+
+### Dashboard — `/dashboard`
+Cards do mês (Entradas/Saídas por `payment_date`) + saldo em aberto (a receber / a pagar,
+sem recorte de período, porque é saldo acumulado). Gráficos de pizza por categoria em
+`conic-gradient` CSS puro, sem lib. Seletor de mês controla cards, gráficos e histórico.
+
+**Os números vêm de `App\Support\MonthlyReport`**, não do componente. É a mesma classe que
+alimenta o PDF — se os cálculos morassem nos dois lugares, divergiriam na primeira mudança.
+
+Tudo ali soma **parcelas**, não lançamentos: uma venda de R$ 1.200 em 12x entra como R$ 100
+no mês, não R$ 1.200 de uma vez. O "Histórico de Movimentação" é por **vencimento** (o que
+entra e sai no mês), não por data de lançamento.
+
+### Relatório em PDF — `/dashboard/relatorio.pdf`
+`MonthlyReportPdfController` + view `pdf/relatorio-mensal`. Respeita o mês do filtro do
+dashboard (`?month=`); `?clinic=` só é honrado para admin.
+
+**DomPDF renderiza CSS 2.1**: sem flexbox, sem grid, sem `conic-gradient`. Layout em
+`<table>`, e as pizzas do dashboard viram barras proporcionais — que num relatório impresso
+comparam melhor que fatias. Rodapé repetido com `position: fixed`. Fonte `DejaVu Sans`
+(embutida, por causa dos acentos — é o que faz o arquivo passar de 800 KB, é normal).
+
+O relatório abre com **Resultado do mês** (entradas − saídas), que é o número que responde
+"o mês fechou bem?", e cada bloco tem uma nota curta dizendo o que aquele valor significa.
+
+### Landing pública — `/`
+`welcome.blade.php`, sem Livewire (é página estática com um pouco de JS). Antes a raiz
+redirecionava direto pro login e a landing não tinha rota — ninguém a via.
+
+O formulário de interesse grava em `leads` via `LeadController`; a rota `POST /leads` que o
+modal já chamava também não existia (dava 404 e o contato se perdia).
+
+Decisões de design: sem gradiente de fundo, glow ou blob — a estrutura vem de tipografia,
+espaço e divisores de 1px. Playfair Display em itálico é a assinatura da marca, usada só nos
+destaques. O carrossel usa **screenshots reais do sistema** com abas nomeadas (não dots),
+autoplay que para no hover e swipe no mobile.
+
+**O texto tem que descrever o que o sistema faz de verdade.** A versão anterior prometia
+lembretes automáticos, geração de contratos e orçamentos — nada disso existia. Ao mudar
+funcionalidade, revisar essa página.
+
+> **Pendência:** o orçamento/plano de tratamento **passou a existir** (com PDF para o
+> paciente), e a landing ainda não fala dele. É conteúdo legítimo para a página agora.
+> Lembretes automáticos e contratos seguem não existindo.
+
+### Painel Admin (Filament) — `/admin`
+`ClinicsResource` (contrato, vencimento, módulos, equipe da clínica) e `UserResource`
+(gestão de usuários e admins da plataforma, com trava contra auto-exclusão e contra remover
+o último admin).
+
+#### Interesses — `LeadResource`
+
+O funil comercial: o que chega do formulário da landing. `leads` ganhou `status`
+(`new`/`contacted`/`converted`/`discarded`), `notes`, `contacted_at` e `clinic_id`, porque
+**uma lista sem estado não é atendível** — sem saber quem já foi contatado, o mesmo
+interessado é cobrado duas vezes ou nenhuma.
+
+- **Contador no menu** com os novos ainda não atendidos. É o que faz o admin *notar* que
+  chegou alguém; sem ele a tela só serve pra quem lembrou de abrir, e o lead esfria.
+- **Abas** (A atender / Convertidos / Descartados / Todos) recortam a visão. O filtro de
+  situação **não tem `default`** de propósito: somado às abas, ele faria um lead marcado como
+  "em contato" sumir da aba "A atender", que é justamente onde precisa aparecer.
+- O contato em si é **somente leitura** no formulário — quem digitou foi o interessado, e
+  reescrever apaga a origem. O que se edita é o acompanhamento (situação e anotações).
+- Sem `Create`: lead nasce do formulário público.
+
+**"Fechar contrato"** leva pro cadastro de clínica com `?lead=`, já com o nome preenchido —
+não cria a clínica sozinho porque CNPJ e endereço são obrigatórios e o lead não os tem.
+`CreateClinics::afterCreate()` marca o lead como convertido e grava `clinic_id`. Reabrir o
+link de um lead já convertido redireciona pra clínica existente em vez de criar uma segunda.
+O `leadId` viaja como **id, não como model**: entre o `mount()` e o `create()` há uma nova
+request do Livewire, e o objeto se perderia.
+
+Lead convertido não pode ser apagado (nem em massa): é o registro de onde veio um contrato.
+
+`Clinic` usa **SoftDeletes** — sem isso, o botão Delete apagaria em cascata todo o histórico
+da clínica (clientes, agendamentos, financeiro), porque todas as FKs são `cascadeOnDelete`.
+
+---
+
+## Convenções de UI
+
+- Cards brancos, `rounded-xl`, `border-gray-100`, acento azul. Cor só onde tem significado
+  (verde/vermelho para dinheiro, status). Sem gradiente, sem sombra pesada.
+- Números com `tabular-nums`.
+- Páginas dedicadas em vez de modal (o odontograma usa painel lateral fixo, para não tapar a
+  arcada).
+- Rótulos em português; nomes de rota e código em português quando é domínio
+  (`clientes.index`, `Saidas\Create`).
+
+---
+
+## Testes
+
+`php artisan test` — SQLite em memória. Cobrem o que mais importa: as travas de acesso.
+
+| Arquivo | Cobre |
+|---|---|
+| `ClinicSubscriptionAccessTest` | contrato bloqueado/vencido, módulo não contratado, usuário sem clínica |
+| `SubscriptionBlocksLivewireActionsTest` | clínica bloqueada não grava via Livewire com aba aberta |
+| `ProntuarioTest` | odontograma: registro, histórico preservado, isolamento por clínica, validações, dentição sugerida |
+| `RelatorioPdfTest` | PDF gera, `?clinic=` forjado não vaza outra clínica, módulo/contrato barram, mês inválido recusado |
+| `ParcelamentoTest` | soma das parcelas fecha com o total, entrada, vencimento sem overflow de mês, status derivado, fluxo de caixa mês a mês, isolamento por clínica |
+| `LandingPageTest` | landing responde na raiz, atalho muda para logado, formulário de lead grava e valida |
+| `ConsumoDeEstoqueTest` | baixa ao concluir **e** ao faturar (uma vez só), unidade fracionada (3 kg − 0,8 kg), rastro do consumo, estoque insuficiente não bloqueia, material de outra clínica recusado, atendimento de orçamento não refatura, **estoque liberado por `has_scheduling` e compra sem financeiro repondo sem gerar despesa** |
+| `InteressesAdminTest` | funil de leads no admin: listagem, marcar contato, descartar/reabrir, fechar contrato criando a clínica e amarrando o lead, lead convertido não gera segunda clínica, formulário público não forja `status`, usuário de clínica não acessa |
+| `SegurancaTest` | trava de módulo nas telas de Edit (não só policy), autoexclusão de conta barrada, limite no formulário público de leads, painel Filament recusa usuário de clínica, perfil não escala para admin, prontuário de outra clínica barrado em todas as abas |
+| `OrcamentoTest` | totais e desconto, preço congelado contra reajuste no catálogo, aprovação gerando entrada parcelada que fecha com o total, aprovação dupla barrada, vencimento derivado, pendências do odontograma virando itens, dente/procedimento de outra clínica recusados, PDF, numeração por clínica |
+
+Factories: `ClinicFactory` (com estados `blocked`, `expired`, `withoutFinancial`),
+`CustomerFactory` (com `minor()`), `UserFactory`.
+
+Ao testar interação Livewire que dependa de estado do banco alterado no meio do teste, use
+`actingAs($user->fresh())` — a instância reusada carrega relações em cache e esconde a
+mudança.
+
+---
+
+## Armadilhas já encontradas (não repetir)
+
+- **Colunas NOT NULL vs formulário opcional** — `customers`, `suppliers` e
+  `product_purchases` tinham campos obrigatórios no banco que a tela tratava como opcionais.
+  Ao criar formulário, conferir a migration.
+- **Livewire perde contexto em `/livewire/update`** — o que depender de middleware de rota
+  precisa de `Livewire::addPersistentMiddleware`.
+- **Select que alimenta outra lista precisa de `wire:model.live`.** Com `wire:model` puro não
+  há re-render, então a lista dependente nunca carrega. Foi o que quebrou os materiais no
+  Create de Procedimentos para o admin: sem `.live` no `clinic_id`, escolher a clínica não
+  fazia nada e a receita só aparecia depois de salvar e reabrir no Edit (onde a clínica já
+  vem preenchida). Ao trocar a clínica, **limpe as listas dependentes** — deixá-las com dados
+  da clínica anterior faz o `sync()` descartá-los em silêncio no save.
+- **"Lista vazia" e "filtro não escolhido" são estados diferentes.** Dizer "nenhum produto
+  cadastrado" quando o que falta é escolher a clínica manda o usuário cadastrar um produto
+  que já existe. Vale para qualquer tela onde o admin escolhe a clínica no formulário.
+- **Implicit route binding não funciona com componente Livewire** sem type-hint no `mount()`.
+- **`route()` sem parâmetro obrigatório** quebra em página que renderiza a sidebar.
+- **Divisão exata em PHP devolve `int`** (`60000/100 === 600`, não `600.0`). Em cálculo
+  monetário, faça o cast explícito — senão o array sai com tipos misturados.
+- **Config cacheada quebra a suíte de testes de um jeito enganoso.** Se
+  `bootstrap/cache/config.php` existir, o `APP_ENV=testing` do `phpunit.xml` é ignorado: o
+  CSRF volta a valer (erros 419) e as macros de teste do Livewire somem
+  (`assertSeeLivewire does not exist`). Parece regressão no código e não é —
+  `php artisan optimize:clear` resolve. Suspeite disso quando falharem testes que você não
+  tocou, principalmente os de autenticação e de formulário.
+- **`@php use ... @endphp` dentro de `@if` quebra o Blade** ("unexpected token use, expecting
+  elseif"): o `use` tem que ficar no topo do arquivo compilado. Dentro de bloco condicional,
+  referencie a classe pelo nome completo.
+- Imports mortos de um trait `BelongsToClinic` que nunca existiu já foram limpos.
+
+## Antes de subir para produção
+
+`AppServiceProvider::hardenProduction()` já força duas coisas quando `APP_ENV=production`:
+
+- **quebra o boot se `APP_DEBUG=true`** — em produção isso transforma qualquer exceção numa
+  página com stack trace, trecho de código e conteúdo do `.env`, credenciais do banco
+  inclusive. É o vazamento mais fácil de causar e o mais caro aqui, porque o banco tem
+  prontuário;
+- **`URL::forceScheme('https')`** — sem isso um link `http://` gerado em qualquer canto faz o
+  navegador mandar o cookie de sessão em texto claro.
+
+O que ainda depende de configuração no servidor, e o código não tem como garantir:
+
+- `SESSION_ENCRYPT=true` (a sessão fica no banco; sem isso o conteúdo dela é legível por
+  quem ler a tabela)
+- `APP_URL` com o domínio real em https
+- backup do `database.sqlite` (ou migração para Postgres/MySQL) — hoje o banco inteiro é um
+  arquivo no disco
+- HTTPS obrigatório no servidor web, e `public/` como docroot (nunca a raiz do projeto, que
+  exporia `.env`)
+
+## Deploy (Hostinger + MySQL, via SSH)
+
+`./deploy.sh` na raiz do projeto no servidor. **`git pull` sozinho não basta**, e é o erro
+mais fácil de cometer aqui, porque funciona até o dia em que não funciona:
+
+| Fora do git | O que quebra sem o passo extra |
+|---|---|
+| `/vendor` | pacote novo do Composer → classe não encontrada |
+| `/public/build` | CSS/JS do Vite → layout desatualizado ou quebrado |
+| migrations | `git pull` não roda `migrate` → tabela nova não existe, 500 |
+
+O script faz, nesta ordem: **backup do MySQL** (antes de qualquer migration — o banco tem
+prontuário), guarda o commit atual como ponto de volta, `php artisan down`, pull,
+`composer install --no-dev`, build dos assets, `migrate --force`, limpa e refaz os caches
+(Laravel e Filament), `php artisan up`. Qualquer passo que falhe interrompe o deploy e
+devolve o site ao ar, imprimindo o comando de rollback.
+
+**Rollback é assimétrico**: `git reset --hard <commit>` volta o código, mas migration
+aplicada não volta sozinha. Migration destrutiva (drop de coluna/tabela) exige restaurar o
+dump — por isso o backup é o primeiro passo, não o último.
+
+## Comandos
+
+```bash
+php artisan migrate
+php artisan test
+```
