@@ -435,10 +435,20 @@ redirecionava direto pro login e a landing não tinha rota — ninguém a via.
 O formulário de interesse grava em `leads` via `LeadController`; a rota `POST /leads` que o
 modal já chamava também não existia (dava 404 e o contato se perdia).
 
-Decisões de design: sem gradiente de fundo, glow ou blob — a estrutura vem de tipografia,
-espaço e divisores de 1px. Playfair Display em itálico é a assinatura da marca, usada só nos
-destaques. O carrossel usa **screenshots reais do sistema** com abas nomeadas (não dots),
-autoplay que para no hover e swipe no mobile.
+Decisões de design (direção **editorial**, não "SaaS template"): sem gradiente de fundo,
+glow, blob ou malha texturizada — a estrutura vem de tipografia, espaço em branco e fios de
+1px. **Cantos retos e sem sombra**: o que separa uma seção da outra é uma régua fina, não uma
+caixa elevada. Nada levita no hover; só a cor muda.
+
+Playfair Display em itálico é a assinatura da marca, usada só em dois destaques (hero e
+Financeiro). Rótulos de seção em caixa alta pequena e muito espaçada, alinhados numa coluna
+lateral. As listas de módulos e planos são divididas por fio, não por cartão.
+
+O carrossel usa **screenshots reais do sistema** com abas sublinhadas (não dots nem pílulas),
+autoplay que para no hover e swipe no mobile. O estado ativo da aba mora só no
+`aria-selected`, e o CSS deriva a aparência dali — assim a marcação acessível e o visual não
+podem divergir. A moldura da tela não imita navegador (sem os três pontinhos): a tela do
+sistema é o assunto.
 
 **O texto tem que descrever o que o sistema faz de verdade.** A versão anterior prometia
 lembretes automáticos, geração de contratos e orçamentos — nada disso existia. Ao mudar
@@ -509,6 +519,7 @@ da clínica (clientes, agendamentos, financeiro), porque todas as FKs são `casc
 | `LandingPageTest` | landing responde na raiz, atalho muda para logado, formulário de lead grava e valida |
 | `ConsumoDeEstoqueTest` | baixa ao concluir **e** ao faturar (uma vez só), unidade fracionada (3 kg − 0,8 kg), rastro do consumo, estoque insuficiente não bloqueia, material de outra clínica recusado, atendimento de orçamento não refatura, **estoque liberado por `has_scheduling` e compra sem financeiro repondo sem gerar despesa** |
 | `InteressesAdminTest` | funil de leads no admin: listagem, marcar contato, descartar/reabrir, fechar contrato criando a clínica e amarrando o lead, lead convertido não gera segunda clínica, formulário público não forja `status`, usuário de clínica não acessa |
+| `CadastroPacienteTest` | CEP com máscara gravado só com dígitos (o 500 de produção), CEP/UF inválidos viram erro no campo, ano de nascimento absurdo ou no futuro recusado, normalização também em Fornecedor e Clínica |
 | `SegurancaTest` | trava de módulo nas telas de Edit (não só policy), autoexclusão de conta barrada, limite no formulário público de leads, painel Filament recusa usuário de clínica, perfil não escala para admin, prontuário de outra clínica barrado em todas as abas |
 | `OrcamentoTest` | totais e desconto, preço congelado contra reajuste no catálogo, aprovação gerando entrada parcelada que fecha com o total, aprovação dupla barrada, vencimento derivado, pendências do odontograma virando itens, dente/procedimento de outra clínica recusados, PDF, numeração por clínica |
 
@@ -526,6 +537,15 @@ mudança.
 - **Colunas NOT NULL vs formulário opcional** — `customers`, `suppliers` e
   `product_purchases` tinham campos obrigatórios no banco que a tela tratava como opcionais.
   Ao criar formulário, conferir a migration.
+- **SQLite ignora o tamanho do `varchar`; o MySQL de produção não.** `zip_code` é
+  `varchar(8)` e o formulário manda o CEP com máscara (`59633-760`, 9 caracteres): passava
+  em dev e nos testes, e em produção dava 500 com "Data too long for column". Corrigido na
+  raiz com `NormalizesZipCode` (Customer, Supplier, Clinic gravam só dígitos). Ao criar
+  campo com máscara ou coluna com tamanho (`state` é `varchar(2)`), valide o tamanho **e**
+  teste o valor gravado — o teste não vai quebrar sozinho, porque roda em SQLite.
+- **Campo sem validação entra do jeito que vier.** `birth_date` não era validado e chegou
+  `0004-12-16` em produção — idade de 2 mil anos, passo de responsável legal pulado. Agora
+  `after:1900-01-01|before_or_equal:today`.
 - **Livewire perde contexto em `/livewire/update`** — o que depender de middleware de rota
   precisa de `Livewire::addPersistentMiddleware`.
 - **Select que alimenta outra lista precisa de `wire:model.live`.** Com `wire:model` puro não
@@ -568,8 +588,11 @@ O que ainda depende de configuração no servidor, e o código não tem como gar
 - `SESSION_ENCRYPT=true` (a sessão fica no banco; sem isso o conteúdo dela é legível por
   quem ler a tabela)
 - `APP_URL` com o domínio real em https
-- backup do `database.sqlite` (ou migração para Postgres/MySQL) — hoje o banco inteiro é um
-  arquivo no disco
+- **`APP_ENV=production`** — é ele que liga o `hardenProduction()`. Com `APP_ENV=local` a
+  trava do `APP_DEBUG` simplesmente não roda. Já aconteceu: um erro de cadastro em produção
+  mostrou para a usuária a página de debug inteira, com nome do banco, host e os dados do
+  paciente (nome, CPF, telefone, endereço) no SQL
+- backup do MySQL (o `deploy.sh` já faz antes de migrar)
 - HTTPS obrigatório no servidor web, e `public/` como docroot (nunca a raiz do projeto, que
   exporia `.env`)
 

@@ -110,14 +110,20 @@ class Dados extends Component
             'cpf_cnpj' => 'required|max:18',
             'clinic_id' => $user->isAdmin() ? 'required|exists:clinics,id' : 'nullable',
             'email' => 'nullable|email',
+            'birth_date' => 'nullable|date|after:1900-01-01|before_or_equal:today',
             'guardian_name' => $this->requiresGuardian ? 'required' : 'nullable',
             'guardian_cpf' => $this->requiresGuardian ? 'required' : 'nullable',
-            'zip_code' => 'required',
-            'street' => 'required',
-            'number' => 'required',
-            'neighborhood' => 'required',
-            'city' => 'required',
-            'state' => 'required',
+            'zip_code' => ['required', 'regex:/^\d{5}-?\d{3}$/'],
+            'street' => 'required|max:255',
+            'number' => 'required|max:20',
+            'neighborhood' => 'required|max:255',
+            'city' => 'required|max:255',
+            'state' => 'required|size:2',
+        ], [
+            'birth_date.after' => 'Confira o ano da data de nascimento.',
+            'birth_date.before_or_equal' => 'A data de nascimento não pode estar no futuro.',
+            'zip_code.regex' => 'Informe um CEP válido (00000-000).',
+            'state.size' => 'Use a sigla do estado (ex.: RN).',
         ]);
 
         // clinic_id é propriedade pública do Livewire: nunca confie no valor recebido do

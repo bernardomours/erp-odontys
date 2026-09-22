@@ -93,7 +93,14 @@ class Create extends Component
             $this->validate([
                 'name' => 'required|max:255',
                 'cpf_cnpj' => 'required|max:18', // Adicionar validação customizada de CPF depois
+                // A data decide se o paciente precisa de responsável legal e qual arcada abre
+                // no odontograma. Sem limite, um ano digitado pela metade entrava como 0004 —
+                // o paciente "tinha 2 mil anos" e o passo do responsável era pulado.
+                'birth_date' => 'nullable|date|after:1900-01-01|before_or_equal:today',
                 'clinic_id' => Auth::user()->isAdmin() ? 'required|exists:clinics,id' : 'nullable',
+            ], [
+                'birth_date.after' => 'Confira o ano da data de nascimento.',
+                'birth_date.before_or_equal' => 'A data de nascimento não pode estar no futuro.',
             ]);
 
             // Pula para o passo 3 se não precisar de responsável
@@ -126,12 +133,17 @@ class Create extends Component
     public function save()
     {
         $this->validate([
-            'zip_code' => 'required',
-            'street' => 'required',
-            'number' => 'required',
-            'neighborhood' => 'required',
-            'city' => 'required',
-            'state' => 'required',
+            // Com ou sem máscara; o model grava só os 8 dígitos (NormalizesZipCode).
+            'zip_code' => ['required', 'regex:/^\d{5}-?\d{3}$/'],
+            'street' => 'required|max:255',
+            'number' => 'required|max:20',
+            'neighborhood' => 'required|max:255',
+            'city' => 'required|max:255',
+            // A coluna é varchar(2): sem isso "Rio Grande do Norte" estouraria igual ao CEP.
+            'state' => 'required|size:2',
+        ], [
+            'zip_code.regex' => 'Informe um CEP válido (00000-000).',
+            'state.size' => 'Use a sigla do estado (ex.: RN).',
         ]);
 
         $user = Auth::user();

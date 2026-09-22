@@ -83,7 +83,8 @@
 
                     <div>
                         <label class="block text-sm font-medium text-gray-700 mb-1">Data de Nascimento</label>
-                        <input type="date" wire:model.live.debounce.500ms="birth_date" class="w-full border-gray-300 rounded-lg shadow-sm focus:border-blue-500 focus:ring-blue-500 sm:text-sm">
+                        <input type="date" wire:model.live.debounce.500ms="birth_date" min="1900-01-01" max="{{ now()->format('Y-m-d') }}" class="w-full border-gray-300 rounded-lg shadow-sm focus:border-blue-500 focus:ring-blue-500 sm:text-sm">
+                        @error('birth_date') <span class="text-xs text-red-500">{{ $message }}</span> @enderror
                     </div>
 
                     @unless($requiresGuardian)

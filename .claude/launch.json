@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "save-the-date",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": ["-y", "serve", "-l", "4173", "C:/Users/Berna/Herd/save-the-date"],
+      "port": 4173
+    }
+  ]
+}
