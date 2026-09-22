@@ -147,6 +147,13 @@ clínica. Quando o contrato fecha, o lead vira `Clinic` e guarda o vínculo em
 - `revenues.patient_schedule_id` — **unique**. Um agendamento só pode ser faturado uma vez.
 - `expenses.product_purchase_id` — **unique**. Uma compra gera uma despesa só.
 - `treatment_plans.revenue_id` — **unique**. Um orçamento aprovado gera uma entrada só.
+- `customers (clinic_id, cpf_cnpj)` e `suppliers (clinic_id, cpf_cnpj)` — **unique por
+  clínica**, não global. Já foi global, e isso dava 500 em produção quando a mesma pessoa era
+  paciente em duas clínicas (e a mesma distribuidora atende várias); pior, a falha contava à
+  clínica B que aquele CPF é paciente em outra. A validação usa o mesmo escopo
+  (`Rule::unique(...)->where('clinic_id', …)`) — checar global na validação reabriria o
+  vazamento, agora como mensagem explícita. Registros excluídos (SoftDeletes) continuam no
+  índice, e a validação os enxerga.
 - `treatment_plans (clinic_id, number)` — **unique**. O número que o paciente vê no documento
   é sequencial dentro da clínica; a unique faz uma corrida falhar alto em vez de duplicar.
 
@@ -195,6 +202,35 @@ cada conta, usada por todas as telas.
 ### Pacientes — `/clientes`
 Listagem + cadastro (wizard de 3 passos, com passo de responsável legal para menores) +
 **prontuário** em `/clientes/{id}`.
+
+#### Inativar, lixeira e restaurar
+
+A listagem tem abas **Ativos / Inativos / Lixeira** e caixas de seleção com ações em lote.
+**Só `clinic_admin` e admin** (`User::canManagePatients()`) veem as caixas e a aba Lixeira; o
+`operator` vê e edita, mas não tira paciente de circulação. A trava é no servidor
+(`abort_unless` + policy `deactivate`/`delete`/`restore`), não só na tela.
+
+- **Inativo** (`is_active=false`) some da busca de paciente pra novo agendamento, orçamento e
+  entrada (`SearchesCustomers`). O que já aponta pra ele continua funcionando.
+- **Lixeira** é o `SoftDeletes` do `Customer`. `moveToTrash()` grava `deleted_by` (quem) além
+  do `deleted_at` (quando) — em prontuário, "quem apagou?" é a primeira pergunta.
+- **Não existe exclusão definitiva**, para ninguém: `CustomerPolicy::forceDelete` devolve
+  `false`. O paciente carrega prontuário, e a Lei 13.787/2018 exige guardá-lo por no mínimo
+  20 anos. "Esvaziar lixeira" transformaria um clique errado em descumprimento irreversível.
+- **Paciente com atendimento marcado não vai pra lixeira** (`upcomingAppointments`): o horário
+  continuaria ocupado na agenda apontando pra alguém que ninguém consegue mais selecionar. O
+  resto do lote segue, e o aviso diz quem ficou de fora.
+- Os `selecionados` vêm do navegador: `pacientesSelecionados()` refaz a query já limitada à
+  clínica e passa cada registro pela policy. Id de outra clínica não volta da query.
+
+**Efeito colateral que precisou ser resolvido junto:** soft delete esconde o paciente das
+relações, e agenda, orçamento, PDF e entradas leem `->customer->name` direto. As relações
+`customer()` de `PatientSchedule`, `Revenue`, `ToothRecord` e `TreatmentPlan` usam
+`withTrashed()` — histórico continua mostrando de quem é. **Relação nova apontando pra
+`Customer` precisa do mesmo `withTrashed()`**, senão quebra no primeiro paciente excluído.
+
+O CPF de um paciente na lixeira continua no índice `(clinic_id, cpf_cnpj)`, por isso a
+mensagem de CPF repetido no cadastro manda procurar em Inativos ou na Lixeira.
 
 O prontuário é um componente pai (`Clientes\Prontuario`) com abas, cada uma um componente
 Livewire próprio — trocar de aba não recarrega nem perde o estado das outras. Aba corrente
@@ -500,6 +536,13 @@ da clínica (clientes, agendamentos, financeiro), porque todas as FKs são `casc
 - Números com `tabular-nums`.
 - Páginas dedicadas em vez de modal (o odontograma usa painel lateral fixo, para não tapar a
   arcada).
+- **Menu lateral vira gaveta abaixo de 1024px (`lg`)**: três traços na topbar abrem, tocar
+  fora / Esc / tocar num link fecha. Estado só no Alpine (`menuAberto`), sem ida ao servidor.
+  O conteúdo usa `lg:ml-64` — sem o `lg:` o celular ficava com ~120px úteis. A gaveta abre
+  pelo atributo `data-aberto` + `data-[aberto=true]:translate-x-0`, não trocando classes pelo
+  Alpine: no Tailwind 3 duas classes base de `translate` no mesmo elemento disputam pela
+  ordem do CSS, enquanto classe com variante sempre vence. `[x-cloak]` está no `app.css`.
+- Classe Tailwind nova só existe depois do `npm run build` — em produção, o `deploy.sh` faz.
 - Rótulos em português; nomes de rota e código em português quando é domínio
   (`clientes.index`, `Saidas\Create`).
 
@@ -519,7 +562,8 @@ da clínica (clientes, agendamentos, financeiro), porque todas as FKs são `casc
 | `LandingPageTest` | landing responde na raiz, atalho muda para logado, formulário de lead grava e valida |
 | `ConsumoDeEstoqueTest` | baixa ao concluir **e** ao faturar (uma vez só), unidade fracionada (3 kg − 0,8 kg), rastro do consumo, estoque insuficiente não bloqueia, material de outra clínica recusado, atendimento de orçamento não refatura, **estoque liberado por `has_scheduling` e compra sem financeiro repondo sem gerar despesa** |
 | `InteressesAdminTest` | funil de leads no admin: listagem, marcar contato, descartar/reabrir, fechar contrato criando a clínica e amarrando o lead, lead convertido não gera segunda clínica, formulário público não forja `status`, usuário de clínica não acessa |
-| `CadastroPacienteTest` | CEP com máscara gravado só com dígitos (o 500 de produção), CEP/UF inválidos viram erro no campo, ano de nascimento absurdo ou no futuro recusado, normalização também em Fornecedor e Clínica |
+| `PacientesLixeiraTest` | lixeira com autor, restaurar, exclusão definitiva negada pra todos, atendimento marcado bloqueia (e o resto do lote segue), inativar/reativar, inativo fora da busca de agendamento, operador barrado no servidor e sem aba Lixeira, id de outra clínica ignorado, agenda abre com paciente na lixeira |
+| `CadastroPacienteTest` | os dois 500 de produção: CEP com máscara gravado só com dígitos, e CPF único **por clínica** (mesmo paciente em duas clínicas, repetido na mesma clínica vira erro no campo, excluído continua barrado, save revalida e volta ao passo 1, fornecedor compartilhado); CEP/UF inválidos, ano de nascimento absurdo ou no futuro |
 | `SegurancaTest` | trava de módulo nas telas de Edit (não só policy), autoexclusão de conta barrada, limite no formulário público de leads, painel Filament recusa usuário de clínica, perfil não escala para admin, prontuário de outra clínica barrado em todas as abas |
 | `OrcamentoTest` | totais e desconto, preço congelado contra reajuste no catálogo, aprovação gerando entrada parcelada que fecha com o total, aprovação dupla barrada, vencimento derivado, pendências do odontograma virando itens, dente/procedimento de outra clínica recusados, PDF, numeração por clínica |
 
@@ -543,6 +587,10 @@ mudança.
   raiz com `NormalizesZipCode` (Customer, Supplier, Clinic gravam só dígitos). Ao criar
   campo com máscara ou coluna com tamanho (`state` é `varchar(2)`), valide o tamanho **e**
   teste o valor gravado — o teste não vai quebrar sozinho, porque roda em SQLite.
+- **Índice unique no banco sem regra `unique` na validação = 500.** O banco barra, mas com
+  exceção, não com mensagem no campo. Toda restrição de unicidade precisa da regra
+  equivalente no formulário, **com o mesmo escopo** do índice. Em multi-clínica, unicidade
+  quase sempre é por `clinic_id`.
 - **Campo sem validação entra do jeito que vier.** `birth_date` não era validado e chegou
   `0004-12-16` em produção — idade de 2 mil anos, passo de responsável legal pulado. Agora
   `after:1900-01-01|before_or_equal:today`.

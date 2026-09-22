@@ -12,12 +12,34 @@ new class extends Component
     }
 }; ?>
 
-<div>
-    <header class="fixed top-0 left-0 w-full h-16 bg-white border-b border-gray-100 z-30 flex items-center justify-between">
-        
-        <div class="w-64 h-full flex items-center px-6 border-r border-gray-100 shrink-0">
+{{--
+    Abaixo de 1024px (lg) a barra lateral vira gaveta: fica fora da tela e abre pelo botão de
+    três traços. Em telas maiores, fica sempre visível como antes.
+
+    O estado mora só no Alpine (sem ida ao servidor): abrir e fechar menu é interação de tela,
+    não tem por que custar uma requisição do Livewire.
+--}}
+<div x-data="{ menuAberto: false }"
+     x-on:keydown.escape.window="menuAberto = false"
+     x-on:resize.window="if (window.innerWidth >= 1024) menuAberto = false"
+     x-effect="document.body.classList.toggle('overflow-hidden', menuAberto)">
+
+    <header class="fixed top-0 left-0 w-full h-16 bg-white border-b border-gray-100 z-40 flex items-center justify-between">
+
+        <div class="lg:w-64 h-full flex items-center gap-1 px-3 lg:px-6 lg:border-r border-gray-100 shrink-0">
+            <button type="button"
+                    x-on:click="menuAberto = ! menuAberto"
+                    x-bind:aria-expanded="menuAberto.toString()"
+                    aria-controls="menu-lateral"
+                    class="lg:hidden p-2 -ml-1 rounded-lg text-gray-500 hover:text-gray-800 hover:bg-gray-100 transition-colors">
+                <span class="sr-only" x-text="menuAberto ? 'Fechar menu' : 'Abrir menu'">Abrir menu</span>
+                {{-- Três traços viram X quando o menu está aberto. --}}
+                <svg x-show="! menuAberto" class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"/></svg>
+                <svg x-show="menuAberto" x-cloak class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+            </button>
+
             <a href="{{ route('dashboard') }}" wire:navigate class="flex items-center transition-opacity hover:opacity-80">
-                <img src="{{ asset('/images/topbar_icon.png') }}" class="ml-9 h-16 w-auto" alt="Ir para a Página Inicial">
+                <img src="{{ asset('/images/topbar_icon.png') }}" class="lg:ml-9 h-12 lg:h-16 w-auto" alt="Ir para a Página Inicial">
             </a>
         </div>
 
@@ -51,7 +73,32 @@ new class extends Component
         </div>
     </header>
 
-    <aside class="fixed top-16 left-0 w-64 h-[calc(100vh-4rem)] bg-white border-r border-gray-100 z-20 flex flex-col">
+    <!-- Fundo escurecido atrás da gaveta: tocar fora fecha, como em qualquer app no celular. -->
+    <div x-show="menuAberto"
+         x-cloak
+         x-transition.opacity
+         x-on:click="menuAberto = false"
+         class="lg:hidden fixed inset-0 top-16 z-30 bg-gray-900/30"
+         aria-hidden="true"></div>
+
+    {{--
+        Fechado no mobile = deslocado pra fora da tela (-translate-x-full), não escondido com
+        display:none — assim a transição de deslizar funciona.
+
+        O estado vai num atributo `data-aberto`, não trocando classes pelo Alpine: no Tailwind
+        classe com variante (data-[…]:, lg:) sempre vence a classe base, então não há disputa
+        entre "-translate-x-full" e "translate-x-0" no mesmo elemento. E como o estado fechado
+        é o padrão no HTML, a gaveta não pisca aberta antes do JavaScript carregar.
+
+        Tocar num link fecha a gaveta: com wire:navigate a página troca sem recarregar, e sem
+        isso o menu ficaria aberto por cima da tela nova.
+    --}}
+    <aside id="menu-lateral"
+           x-bind:data-aberto="menuAberto.toString()"
+           x-on:click="if ($event.target.closest('a')) menuAberto = false"
+           class="fixed top-16 left-0 w-72 lg:w-64 h-[calc(100dvh-4rem)] bg-white border-r border-gray-100 z-40 lg:z-20 flex flex-col
+                  -translate-x-full data-[aberto=true]:translate-x-0 lg:translate-x-0
+                  transition-transform duration-200 ease-out">
         <div class="flex-1 overflow-y-auto py-6 px-4 space-y-6">
             
             <div>

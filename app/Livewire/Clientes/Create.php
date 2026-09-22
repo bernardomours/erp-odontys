@@ -7,6 +7,7 @@ use App\Models\Customer;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Validation\Rule;
 use Livewire\Attributes\Layout;
 use Livewire\Component;
 
@@ -92,7 +93,7 @@ class Create extends Component
         if ($this->currentStep === 1) {
             $this->validate([
                 'name' => 'required|max:255',
-                'cpf_cnpj' => 'required|max:18', // Adicionar validação customizada de CPF depois
+                'cpf_cnpj' => ['required', 'max:18', $this->cpfUnicoNaClinica()],
                 // A data decide se o paciente precisa de responsável legal e qual arcada abre
                 // no odontograma. Sem limite, um ano digitado pela metade entrava como 0004 —
                 // o paciente "tinha 2 mil anos" e o passo do responsável era pulado.
@@ -101,6 +102,7 @@ class Create extends Component
             ], [
                 'birth_date.after' => 'Confira o ano da data de nascimento.',
                 'birth_date.before_or_equal' => 'A data de nascimento não pode estar no futuro.',
+                'cpf_cnpj.unique' => 'Já existe um paciente com este CPF na clínica. Procure por ele em Inativos ou na Lixeira — dá para reativar ou restaurar em vez de cadastrar de novo.',
             ]);
 
             // Pula para o passo 3 se não precisar de responsável
@@ -132,7 +134,20 @@ class Create extends Component
 
     public function save()
     {
+        // O CPF é digitado no passo 1: se ele falhar aqui, volta pra lá, senão a mensagem
+        // fica numa tela que não está aberta e o usuário não entende por que não salva.
+        $this->withValidator(function ($validator) {
+            $validator->after(function ($validator) {
+                if ($validator->errors()->has('cpf_cnpj')) {
+                    $this->currentStep = 1;
+                }
+            });
+        });
+
         $this->validate([
+            // Revalidado aqui e não só no passo 1: o CPF é propriedade pública e pode mudar
+            // entre os passos. Deixar só para o índice do banco devolveria 500.
+            'cpf_cnpj' => ['required', 'max:18', $this->cpfUnicoNaClinica()],
             // Com ou sem máscara; o model grava só os 8 dígitos (NormalizesZipCode).
             'zip_code' => ['required', 'regex:/^\d{5}-?\d{3}$/'],
             'street' => 'required|max:255',
@@ -142,6 +157,7 @@ class Create extends Component
             // A coluna é varchar(2): sem isso "Rio Grande do Norte" estouraria igual ao CEP.
             'state' => 'required|size:2',
         ], [
+            'cpf_cnpj.unique' => 'Já existe um paciente com este CPF na clínica. Procure por ele em Inativos ou na Lixeira — dá para reativar ou restaurar em vez de cadastrar de novo.',
             'zip_code.regex' => 'Informe um CEP válido (00000-000).',
             'state.size' => 'Use a sigla do estado (ex.: RN).',
         ]);
@@ -176,6 +192,21 @@ class Create extends Component
 
         session()->flash('status', 'Cliente cadastrado com sucesso!');
         return $this->redirectRoute('clientes.index', navigate: true);
+    }
+
+    /**
+     * CPF único **dentro da clínica**, igual ao índice do banco `(clinic_id, cpf_cnpj)`.
+     *
+     * Checar global aqui seria pior que não checar: a mensagem "CPF já cadastrado" contaria à
+     * clínica que aquela pessoa é paciente em outra. Registros excluídos (SoftDeletes)
+     * contam, porque continuam no índice.
+     */
+    private function cpfUnicoNaClinica()
+    {
+        $user = Auth::user();
+
+        return Rule::unique('customers', 'cpf_cnpj')
+            ->where('clinic_id', $user->isAdmin() ? $this->clinic_id : $user->clinic_id);
     }
 
     public function render()

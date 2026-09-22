@@ -6,6 +6,7 @@ use App\Models\Clinic;
 use App\Models\Supplier;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Validation\Rule;
 use Livewire\Attributes\Layout;
 use Livewire\Component;
 
@@ -70,9 +71,17 @@ class Create extends Component
         $this->validate([
             'clinic_id' => $user->isAdmin() ? 'required|exists:clinics,id' : 'nullable',
             'name' => 'required|max:255',
-            'cpf_cnpj' => 'nullable|max:18',
+            // Único dentro da clínica: a mesma distribuidora atende várias clínicas.
+            'cpf_cnpj' => [
+                'nullable',
+                'max:18',
+                Rule::unique('suppliers', 'cpf_cnpj')
+                    ->where('clinic_id', $user->isAdmin() ? $this->clinic_id : $user->clinic_id),
+            ],
             'phone' => 'nullable|max:20',
             'email' => 'nullable|email|max:255',
+        ], [
+            'cpf_cnpj.unique' => 'Este fornecedor já está cadastrado na clínica.',
         ]);
 
         $clinicId = $user->isAdmin() ? $this->clinic_id : $user->clinic_id;

@@ -61,7 +61,10 @@ composer install --no-dev --optimize-autoloader --no-interaction --prefer-dist
 # /public/build é gitignored, então o CSS/JS compilado NÃO vem pelo pull: ou se
 # compila aqui, ou o site sobe com o visual da versão anterior.
 if command -v npm >/dev/null 2>&1; then
-    npm ci --omit=dev
+    # `npm ci` completo, SEM --omit=dev: vite, tailwind e postcss são devDependencies e são
+    # exatamente quem compila o CSS/JS. Com --omit=dev o `npm run build` falha com
+    # "vite: not found" — o oposto do que a intuição de "produção" sugere.
+    npm ci
     npm run build
 else
     echo "!! npm não encontrado. Compile os assets no seu computador (npm run build)"

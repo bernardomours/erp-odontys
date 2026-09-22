@@ -62,6 +62,16 @@ class User extends Authenticatable implements FilamentUser
         return $this->role === 'admin';
     }
 
+    /**
+     * Quem pode inativar, mandar pra lixeira e restaurar pacientes: o responsável pela
+     * clínica (`clinic_admin`) e o admin da plataforma. O `operator` vê e edita, mas não tira
+     * paciente de circulação.
+     */
+    public function canManagePatients(): bool
+    {
+        return in_array($this->role, ['admin', 'clinic_admin'], true);
+    }
+
     public function canAccessPanel(Panel $panel): bool
     {
         return $panel->getId() === 'admin' && $this->isAdmin();

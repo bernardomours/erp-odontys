@@ -6,6 +6,7 @@ use App\Models\Clinic;
 use App\Models\Supplier;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Validation\Rule;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Locked;
 use Livewire\Component;
@@ -91,9 +92,17 @@ class Edit extends Component
         $this->validate([
             'clinic_id' => $user->isAdmin() ? 'required|exists:clinics,id' : 'nullable',
             'name' => 'required|max:255',
-            'cpf_cnpj' => 'nullable|max:18',
+            'cpf_cnpj' => [
+                'nullable',
+                'max:18',
+                Rule::unique('suppliers', 'cpf_cnpj')
+                    ->where('clinic_id', $user->isAdmin() ? $this->clinic_id : $supplier->clinic_id)
+                    ->ignore($supplier->id),
+            ],
             'phone' => 'nullable|max:20',
             'email' => 'nullable|email|max:255',
+        ], [
+            'cpf_cnpj.unique' => 'Já existe outro fornecedor com este CPF/CNPJ na clínica.',
         ]);
 
         $clinicId = $user->isAdmin() ? $this->clinic_id : $supplier->clinic_id;

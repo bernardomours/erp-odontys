@@ -23,9 +23,10 @@
         <livewire:layout.navigation />
 
         <!-- Área Principal de Conteúdo -->
-        <!-- O ml-64 empurra o conteúdo para a direita da Sidebar, e o pt-16 empurra para baixo da Topbar -->
-        <div class="ml-64 pt-16 min-h-screen flex flex-col transition-all duration-300">
-            <main class="flex-1 p-6 sm:p-8">
+        <!-- lg:ml-64 empurra o conteúdo para a direita da sidebar só no desktop; no celular a
+             sidebar vira gaveta e o conteúdo usa a largura toda. pt-16 = altura da topbar. -->
+        <div class="lg:ml-64 pt-16 min-h-screen flex flex-col">
+            <main class="flex-1 p-4 sm:p-6 lg:p-8 min-w-0">
                 {{ $slot }}
             </main>
         </div>

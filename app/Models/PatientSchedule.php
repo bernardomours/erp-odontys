@@ -30,9 +30,13 @@ class PatientSchedule extends Model
         'clinical_photos' => 'array',
     ];
 
+    /**
+     * `withTrashed`: registro histórico continua mostrando de quem é, mesmo com o paciente na
+     * lixeira. Sem isso a relação volta null e toda tela que lê `->customer->name` quebra.
+     */
     public function customer(): BelongsTo
     {
-        return $this->belongsTo(Customer::class);
+        return $this->belongsTo(Customer::class)->withTrashed();
     }
 
     public function clinic(): BelongsTo

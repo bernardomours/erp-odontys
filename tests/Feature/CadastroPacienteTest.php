@@ -103,6 +103,100 @@ class CadastroPacienteTest extends TestCase
             ->assertHasErrors('birth_date');
     }
 
+    // ------------------------------------------------------------ CPF único por clínica
+
+    /**
+     * O segundo 500 de produção: o CPF era único na plataforma inteira. A mesma pessoa não
+     * podia ser paciente em duas clínicas — e a falha contava à clínica B que ela é paciente
+     * em outra.
+     */
+    public function test_mesmo_cpf_pode_ser_paciente_em_outra_clinica(): void
+    {
+        $outraClinica = Clinic::factory()->create();
+
+        Customer::factory()->create([
+            'clinic_id' => $outraClinica->id,
+            'cpf_cnpj' => '062.607.933-08',
+        ]);
+
+        $this->preencher()
+            ->call('nextStep')
+            ->assertHasNoErrors('cpf_cnpj')
+            ->call('save')
+            ->assertHasNoErrors();
+
+        $this->assertSame(2, Customer::where('cpf_cnpj', '062.607.933-08')->count());
+    }
+
+    /** Dentro da mesma clínica continua único — mas como erro no campo, não 500. */
+    public function test_cpf_repetido_na_mesma_clinica_vira_erro_no_campo(): void
+    {
+        Customer::factory()->create([
+            'clinic_id' => $this->user->clinic_id,
+            'cpf_cnpj' => '062.607.933-08',
+        ]);
+
+        $this->preencher()
+            ->call('nextStep')
+            ->assertHasErrors('cpf_cnpj')
+            ->assertSet('currentStep', 1);
+
+        $this->assertSame(1, Customer::count());
+    }
+
+    /**
+     * Paciente excluído (SoftDeletes) continua no índice. A validação precisa enxergá-lo,
+     * senão passa na tela e estoura no banco.
+     */
+    public function test_cpf_de_paciente_excluido_e_barrado_na_validacao_e_nao_no_banco(): void
+    {
+        Customer::factory()->create([
+            'clinic_id' => $this->user->clinic_id,
+            'cpf_cnpj' => '062.607.933-08',
+        ])->delete();
+
+        $this->preencher()
+            ->call('nextStep')
+            ->assertHasErrors('cpf_cnpj');
+    }
+
+    /** CPF trocado por request forjada entre os passos: o save revalida e volta ao passo 1. */
+    public function test_save_revalida_o_cpf_e_volta_ao_passo_certo(): void
+    {
+        Customer::factory()->create([
+            'clinic_id' => $this->user->clinic_id,
+            'cpf_cnpj' => '111.111.111-11',
+        ]);
+
+        $this->preencher()
+            ->call('nextStep')
+            ->set('cpf_cnpj', '111.111.111-11')
+            ->call('save')
+            ->assertHasErrors('cpf_cnpj')
+            ->assertSet('currentStep', 1);
+    }
+
+    public function test_mesma_distribuidora_pode_atender_duas_clinicas(): void
+    {
+        $outraClinica = Clinic::factory()->create();
+
+        Supplier::create([
+            'clinic_id' => $outraClinica->id,
+            'name' => 'Dental Sul',
+            'cpf_cnpj' => '12.345.678/0001-99',
+            'is_active' => true,
+        ]);
+
+        Livewire::actingAs($this->user)
+            ->test(\App\Livewire\Fornecedores\Create::class)
+            ->set('name', 'Dental Sul')
+            ->set('cpf_cnpj', '12.345.678/0001-99')
+            ->call('save')
+            ->assertHasNoErrors();
+
+        $this->assertSame(2, Supplier::where('cpf_cnpj', '12.345.678/0001-99')->count());
+    }
+
     /** A normalização mora no model, então cobre também quem não passa por esta tela. */
     public function test_fornecedor_e_clinica_tambem_normalizam_o_cep(): void
     {

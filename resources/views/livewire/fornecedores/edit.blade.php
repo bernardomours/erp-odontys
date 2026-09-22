@@ -37,6 +37,7 @@
                     <div>
                         <label class="block text-sm font-medium text-gray-700 mb-1">CPF/CNPJ</label>
                         <input type="text" x-mask:dynamic="$input.length > 14 ? '99.999.999/9999-99' : '999.999.999-99'" wire:model="cpf_cnpj" class="w-full border-gray-300 rounded-lg shadow-sm focus:border-blue-500 focus:ring-blue-500 sm:text-sm">
+                        @error('cpf_cnpj') <span class="text-xs text-red-500">{{ $message }}</span> @enderror
                     </div>
 
                     <div>

@@ -26,6 +26,10 @@ trait SearchesCustomers
 
         return Customer::query()
             ->where('clinic_id', $clinicId)
+            // Inativo é justamente quem não deve aparecer pra novo agendamento/orçamento/
+            // entrada. Registros antigos que já apontam pra ele continuam funcionando — isto
+            // só vale pra seleção nova. (Lixeira já fica de fora pelo SoftDeletes.)
+            ->where('is_active', true)
             ->where(function ($query) {
                 $query->where('name', 'like', "%{$this->customerSearch}%")
                     ->orWhere('cpf_cnpj', 'like', "%{$this->customerSearch}%");

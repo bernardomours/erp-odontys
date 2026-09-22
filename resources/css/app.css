@@ -1,3 +1,7 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+/* Alpine: elementos com x-cloak ficam escondidos até o Alpine assumir. Sem isso o fundo
+   escuro e o "X" do menu mobile piscam na tela a cada carregamento. */
+[x-cloak] { display: none !important; }

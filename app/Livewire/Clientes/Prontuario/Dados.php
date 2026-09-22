@@ -7,6 +7,7 @@ use App\Models\Customer;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Validation\Rule;
 use Livewire\Attributes\Locked;
 use Livewire\Component;
 
@@ -107,7 +108,15 @@ class Dados extends Component
 
         $this->validate([
             'name' => 'required|max:255',
-            'cpf_cnpj' => 'required|max:18',
+            // Único dentro da clínica, ignorando o próprio registro — mesmo escopo do índice
+            // (clinic_id, cpf_cnpj). Sem isso, trocar o CPF para um já usado dava 500.
+            'cpf_cnpj' => [
+                'required',
+                'max:18',
+                Rule::unique('customers', 'cpf_cnpj')
+                    ->where('clinic_id', $user->isAdmin() ? $this->clinic_id : $customer->clinic_id)
+                    ->ignore($customer->id),
+            ],
             'clinic_id' => $user->isAdmin() ? 'required|exists:clinics,id' : 'nullable',
             'email' => 'nullable|email',
             'birth_date' => 'nullable|date|after:1900-01-01|before_or_equal:today',
@@ -120,6 +129,7 @@ class Dados extends Component
             'city' => 'required|max:255',
             'state' => 'required|size:2',
         ], [
+            'cpf_cnpj.unique' => 'Já existe outro paciente com este CPF na clínica.',
             'birth_date.after' => 'Confira o ano da data de nascimento.',
             'birth_date.before_or_equal' => 'A data de nascimento não pode estar no futuro.',
             'zip_code.regex' => 'Informe um CEP válido (00000-000).',
