@@ -50,6 +50,12 @@ class TreatmentPlanItem extends Model
         return $this->belongsTo(PatientSchedule::class);
     }
 
+    /** A parcela que quitou este item, quando o paciente paga conforme o tratamento anda. */
+    public function paidInstallment(): BelongsTo
+    {
+        return $this->belongsTo(Installment::class, 'paid_installment_id');
+    }
+
     public function isScheduled(): bool
     {
         return $this->patient_schedule_id !== null;
@@ -58,6 +64,11 @@ class TreatmentPlanItem extends Model
     public function isDone(): bool
     {
         return $this->patientSchedule?->status === 'Completed';
+    }
+
+    public function isPaid(): bool
+    {
+        return $this->paid_installment_id !== null;
     }
 
     /** "Dente 26 · Oclusal", quando o item é por face. */

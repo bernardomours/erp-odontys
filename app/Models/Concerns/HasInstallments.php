@@ -77,4 +77,16 @@ trait HasInstallments
     {
         return $this->installments()->paid()->exists();
     }
+
+    /**
+     * Quantos pagamentos já entraram.
+     *
+     * Uma parcela quitada é uma linha de pagamento na tela, então contar
+     * parcelas pagas é contar o que a pessoa vê — e não exige coluna nova nem
+     * tabela de recebimentos.
+     */
+    public function paidInstallmentsCount(): int
+    {
+        return $this->installments()->paid()->count();
+    }
 }

@@ -14,6 +14,16 @@ class Revenue extends Model
     use HasFactory, HasInstallments, SoftDeletes;
 
     /**
+     * Condição de pagamento de quem paga conforme o tratamento anda.
+     *
+     * Não é parcelamento: o orçamento inteiro entra como uma parcela a receber,
+     * e cada visita abate o que foi feito. O rótulo é fixo de propósito — ele
+     * aparece no PDF do orçamento, em "Condições de pagamento", e condição é o
+     * que foi acertado, não um contador que muda a cada pagamento.
+     */
+    public const CONDICAO_CONFORME_TRATAMENTO = 'Conforme o tratamento';
+
+    /**
      * The attributes that are mass assignable.
      *
      * @var array
@@ -79,5 +89,10 @@ class Revenue extends Model
     public function treatmentPlan(): HasOne
     {
         return $this->hasOne(TreatmentPlan::class);
+    }
+
+    public function isContaAberta(): bool
+    {
+        return $this->payment_plan === self::CONDICAO_CONFORME_TRATAMENTO;
     }
 }

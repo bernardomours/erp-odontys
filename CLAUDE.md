@@ -237,9 +237,36 @@ Livewire próprio — trocar de aba não recarrega nem perde o estado das outras
 vai na URL (`?aba=`).
 
 - **Dados** — o formulário de cadastro
-- **Histórico Clínico** — todas as passagens do paciente, com `clinical_evolution` editável inline
+- **Histórico Clínico** — tudo que aconteceu com o paciente, em ordem; abaixo
 - **Odontograma** — abaixo
 - **Orçamentos** — só aparece com `has_financial`; ver o módulo de Orçamento
+
+#### Histórico Clínico: duas origens, uma linha do tempo
+
+A aba lia só `PatientSchedule`, e o odontograma grava `ToothRecord` — **duas tabelas que não
+se conversavam**. Quem atende sem passar pela agenda (o encaixe do dia a dia) marcava o dente
+como tratado e não via nada no prontuário. Foi relato de dentista usando o sistema.
+
+Nada liga uma coisa à outra no banco: `tooth_records.patient_schedule_id` não é preenchido
+por ninguém. A junção é de leitura — `Historico::linhaDoTempo` concatena as duas coleções e
+ordena por data, e cada item carrega o próprio `tipo` (`atendimento` ou `dente`) para a view
+saber o que desenhar. **Não** virou tabela de eventos nem coluna nova: as duas origens já
+guardam o que precisam, e uma terceira cópia só criaria divergência.
+
+- **Só `status = 'done'` entra.** "A tratar" é plano, não procedimento feito — já tem lugar no
+  próprio odontograma e no orçamento. No histórico, encheria o prontuário de idas e vindas de
+  planejamento.
+- **A data do registro do odontograma é `performed_at ?? created_at`.** Sem o fallback, um
+  registro sem data de execução ordena como nulo e **some do fim da lista** — e some em
+  silêncio, que é o pior jeito de um prontuário falhar.
+- O cabeçalho conta as duas origens separadamente ("1 atendimento(s) · 1 no odontograma"):
+  quem procura o que marcou no dente precisa saber que a tela olhou lá.
+
+> Na view, `$registro = $evento['registro']` está na forma de **bloco** (`@php … @endphp`), e
+> não inline. A forma inline com parênteses é casada pelo Blade como abertura do bloco
+> `@php` que existe mais abaixo nesta mesma view, e tudo que estiver no meio — `@if`,
+> `@continue`, `@endif` — sai **cru no HTML compilado**. O erro que aparece é de sintaxe PHP
+> numa linha que não tem nada de errado.
 
 ### Odontograma
 Registro **por face do dente** (vestibular, lingual, mesial, distal, oclusal/incisal),
@@ -383,6 +410,96 @@ As três datas seguem com significados distintos, agora na parcela:
 
 Daí sai o status efetivo (Paga / Vencida / A Vencer), que é o filtro e o destaque central da
 tela.
+
+#### Receber uma parte: a parcela se divide
+
+`App\Support\RecebimentoParcial`, trait `App\Livewire\Concerns\RegistraRecebimento` e o
+componente `<x-painel-recebimento>`. O painel aparece em **duas telas**: no Edit da entrada
+("Receber um valor") e no Edit do orçamento, abaixo de "Execução do tratamento"
+("Receber do paciente").
+
+A clínica lança o tratamento inteiro e o paciente paga conforme os procedimentos acontecem —
+R$ 550 hoje (limpeza + duas restaurações) de um orçamento de R$ 1.600. Marcar parcela é
+tudo-ou-nada, então não havia como registrar isso: ou cobrava 1.600, ou não registrava nada.
+
+**Receber divide a parcela em vez de criar estado "parcialmente paga":**
+
+```
+antes    1 parcela de 1.600,00  (a vencer)
+depois   1 parcela de   550,00  (paga, hoje)
+         1 parcela de 1.050,00  (a vencer)
+```
+
+A escolha segue o princípio acima — o dinheiro mora na parcela, e a soma fecha com o total.
+Dashboard, relatório em PDF, fluxo de caixa e as duas listagens **todos somam parcelas**; um
+campo "valor recebido" obrigaria cada um deles a saber que parte de uma parcela conta e parte
+não. Cinco lugares para divergir no primeiro ajuste. Dividindo, nenhum muda.
+
+Detalhes que não são óbvios:
+
+- **Consome da parcela mais antiga para a mais nova.** Quem paga por cima quita o que venceu
+  antes, e é isso que faz "Vencida" sumir da tela.
+- **A parcela paga herda o vencimento da original**, não a data de hoje. Vencimento é quando
+  *era para* pagar; trocar pela data do pagamento jogaria o valor para o mês errado no
+  histórico por vencimento do dashboard.
+- **As parcelas são renumeradas** depois da divisão, senão a listagem mostra duas "1/1" —
+  `number` e `total` são colunas, não contagem na hora. No empate de vencimento (que é o caso
+  normal, já que as duas metades herdam a data), a **quitada vem primeiro**: por id, ficava
+  "1/2 em aberto, 2/2 paga", que se lê ao contrário do que aconteceu.
+- Receber acima do saldo é recusado — é o erro que estraga a conta.
+
+##### Conta aberta não é parcelamento
+
+"À vista" com duas parcelas é informação errada, mas **"Parcelado em 2x" também**: o paciente
+não combinou parcelamento nenhum, e o número crescia a cada visita — `Parcelado em 4x` depois
+de quatro recebimentos. O campo aparece na listagem **e no PDF do orçamento**, sob "Condições
+de pagamento", então era uma condição inventada reescrevendo o que o paciente levou para
+casa.
+
+Conta aberta tem nome próprio: **`Revenue::CONDICAO_CONFORME_TRATAMENTO`**
+(*"Conforme o tratamento"*), fixo, que não cresce. A contagem de recebimentos é **derivada na
+exibição** (`paidInstallmentsCount()`), nunca gravada no rótulo — condição de pagamento é o
+que foi acertado, não um contador.
+
+**Parcelamento combinado mantém o rótulo dele.** Receber um valor quebrado no meio de um 3x
+acertado não desfaz o acordo. A distinção é feita **antes** de dividir — depois as duas
+situações ficam idênticas (várias parcelas de valores diferentes):
+
+```php
+$contaAberta = $revenue->isContaAberta() || $revenue->installments()->count() === 1;
+```
+
+##### Por que o painel mora em duas telas
+
+A dentista trabalha no **orçamento**: é ali que ela vê o que foi feito. Com o recebimento só
+no Financeiro, o caminho era orçamento → "Ver parcelas" → "Registrar recebimento" — dois
+cliques atrás de um link que não diz "receber". Pagamento que exige procurar não é
+registrado, e aí o saldo na tela não é o saldo real.
+
+Daí o trait + componente Blade em vez de duas implementações: é conta de dinheiro, e duas
+cópias divergem no primeiro ajuste. O componente que usa o painel expõe
+`revenueDoRecebimento()`; **orçamento não aprovado devolve `null` e o trait aborta com 404** —
+sem aprovação não há entrada, e receber criaria dinheiro sem lançamento no caixa. A trava
+está no método, não na view: método de componente Livewire é endereçável mesmo escondido.
+
+#### Os procedimentos quitados — `treatment_plan_items.paid_installment_id`
+
+Quando a entrada veio de um orçamento, a tela de receber lista os procedimentos **ainda não
+pagos** com caixa de seleção, e o valor se soma sozinho: é assim que a clínica chega no
+número ("fiz isso hoje, recebi isso").
+
+O vínculo não é enfeite. Sem ele a tela ofereceria os mesmos procedimentos na visita
+seguinte, e **cobrar duas vezes a mesma restauração** é o erro mais fácil de cometer aqui e o
+mais constrangedor de descobrir.
+
+- Aponta para a **parcela**, não para a entrada: é a parcela que carrega data e valor do que
+  entrou.
+- `nullOnDelete` — estornar o recebimento devolve o item para a lista de "a receber" em vez
+  de apagar a linha, que é documento do que foi combinado com o paciente.
+- **Fora do `fillable`**: é vínculo de dinheiro, não campo de formulário. Os ids vêm do
+  navegador e são reconferidos contra os itens em aberto *daquele* orçamento antes de gravar.
+- Marcar procedimento é **opcional**: dá para receber um valor avulso (o paciente deixou
+  R$ 500 por conta) sem quitar item nenhum.
 
 **Compras** (`ProductPurchase`) — uma ação só: registra a compra, soma no estoque **e** lança
 a saída financeira, tudo em transação. Sem `Edit` de propósito: compra lançada é histórico,
@@ -565,6 +682,8 @@ da clínica (clientes, agendamentos, financeiro), porque todas as FKs são `casc
 | `PacientesLixeiraTest` | lixeira com autor, restaurar, exclusão definitiva negada pra todos, atendimento marcado bloqueia (e o resto do lote segue), inativar/reativar, inativo fora da busca de agendamento, operador barrado no servidor e sem aba Lixeira, id de outra clínica ignorado, agenda abre com paciente na lixeira |
 | `CadastroPacienteTest` | os dois 500 de produção: CEP com máscara gravado só com dígitos, e CPF único **por clínica** (mesmo paciente em duas clínicas, repetido na mesma clínica vira erro no campo, excluído continua barrado, save revalida e volta ao passo 1, fornecedor compartilhado); CEP/UF inválidos, ano de nascimento absurdo ou no futuro |
 | `SegurancaTest` | trava de módulo nas telas de Edit (não só policy), autoexclusão de conta barrada, limite no formulário público de leads, painel Filament recusa usuário de clínica, perfil não escala para admin, prontuário de outra clínica barrado em todas as abas |
+| `RecebimentoParcialTest` | receber parte do total: a parcela se divide e o saldo desce, a soma das parcelas continua fechando com o total, quitação consumindo da mais antiga, valor acima do saldo e valor zero recusados, renumeração com a paga na frente, vencimento original preservado; o rótulo — conta aberta virando "Conforme o tratamento", não crescendo a cada recebimento, e parcelamento combinado mantendo o que foi combinado; pelos procedimentos — marcar soma o valor e os quita, item já pago não reaparece, recebimento avulso sem marcar nada, erro no campo em vez de exceção, entrada de outra clínica recusada; e pela tela do orçamento — receber por lá, as duas telas abatendo o mesmo saldo, orçamento não aprovado dando 404 e orçamento de outra clínica recusado |
+| `HistoricoClinicoTest` | o histórico lendo as duas origens: procedimento do odontograma aparecendo (inclusive pelo fluxo real, marcando no componente), "a tratar" ficando de fora, atendimento e dente na mesma ordem cronológica, registro sem `performed_at` não sumindo, paciente de outra clínica barrado e dente de outro paciente fora da lista |
 | `OrcamentoTest` | totais e desconto, preço congelado contra reajuste no catálogo, aprovação gerando entrada parcelada que fecha com o total, aprovação dupla barrada, vencimento derivado, pendências do odontograma virando itens, dente/procedimento de outra clínica recusados, PDF, numeração por clínica |
 
 Factories: `ClinicFactory` (com estados `blocked`, `expired`, `withoutFinancial`),
@@ -578,6 +697,13 @@ mudança.
 
 ## Armadilhas já encontradas (não repetir)
 
+- **`@php(...)` inline numa view que também tem um bloco `@php … @endphp`.** O Blade casa a
+  forma inline como **abertura** do bloco que está mais abaixo e engole tudo no meio: `@if`,
+  `@continue` e `@endif` saem crus no HTML compilado, e o erro é "syntax error" numa linha
+  correta. Numa view com bloco, use só a forma de bloco. E o Blade extrai os blocos **antes**
+  de remover comentários, então nem dentro de `{{-- --}}` pode aparecer um `@php(` literal —
+  foi assim que o erro voltou depois de corrigido. Aconteceu em
+  `livewire/clientes/prontuario/historico.blade.php`.
 - **Colunas NOT NULL vs formulário opcional** — `customers`, `suppliers` e
   `product_purchases` tinham campos obrigatórios no banco que a tela tratava como opcionais.
   Ao criar formulário, conferir a migration.

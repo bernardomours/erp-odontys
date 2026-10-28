@@ -2,6 +2,7 @@
 
 namespace App\Livewire\Entradas;
 
+use App\Livewire\Concerns\RegistraRecebimento;
 use App\Livewire\Concerns\SearchesCustomers;
 use App\Models\Clinic;
 use App\Models\Customer;
@@ -15,7 +16,7 @@ use Livewire\Component;
 #[Layout('layouts.app')]
 class Edit extends Component
 {
-    use SearchesCustomers;
+    use RegistraRecebimento, SearchesCustomers;
 
     #[Locked]
     public int $revenueId;
@@ -68,6 +69,11 @@ class Edit extends Component
             ->where('is_active', true)
             ->orderBy('name')
             ->get(['id', 'name']);
+    }
+
+    protected function revenueDoRecebimento(): ?Revenue
+    {
+        return $this->revenue;
     }
 
     public function markAsPaid(int $installmentId)

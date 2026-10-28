@@ -4,6 +4,7 @@ namespace App\Livewire\Clientes\Prontuario;
 
 use App\Models\Customer;
 use App\Models\PatientSchedule;
+use App\Models\ToothRecord;
 use Livewire\Attributes\Locked;
 use Livewire\Component;
 
@@ -32,6 +33,54 @@ class Historico extends Component
             ->with(['procedure:id,name', 'professional:id,name'])
             ->orderByDesc('schedule_date')
             ->get();
+    }
+
+    /**
+     * Os procedimentos marcados como **tratados** no odontograma.
+     *
+     * O histórico listava só `PatientSchedule`, e o odontograma grava
+     * `ToothRecord` — duas tabelas que não se conversavam. Quem atendia sem
+     * passar pela agenda (que é o normal numa consulta de encaixe) marcava o
+     * dente como tratado e não via nada no prontuário.
+     *
+     * Só `done`: "a tratar" é plano, não procedimento feito. O plano já tem
+     * lugar — o próprio odontograma e o orçamento. Misturar os dois encheria o
+     * histórico de idas e vindas de planejamento.
+     */
+    public function getProcedimentosNoOdontogramaProperty()
+    {
+        return ToothRecord::where('customer_id', $this->customerId)
+            ->where('status', 'done')
+            ->with(['procedure:id,name', 'professional:id,name'])
+            ->get();
+    }
+
+    /**
+     * Atendimentos e marcações do odontograma na mesma linha do tempo.
+     *
+     * É o que a pessoa espera de um prontuário: o que aconteceu, em ordem, sem
+     * precisar saber por qual tela foi registrado.
+     *
+     * @return \Illuminate\Support\Collection<int, array{tipo: string, data: \Illuminate\Support\Carbon, registro: mixed}>
+     */
+    public function getLinhaDoTempoProperty()
+    {
+        $atendimentos = $this->atendimentos->map(fn (PatientSchedule $s) => [
+            'tipo' => 'atendimento',
+            'data' => $s->schedule_date,
+            'registro' => $s,
+        ]);
+
+        $dentes = $this->procedimentosNoOdontograma->map(fn (ToothRecord $r) => [
+            'tipo' => 'dente',
+            // `performed_at` é a data em que foi feito; sem ela, sobra quando
+            // foi registrado — nunca deixar o item sem data, ou ele some do fim
+            // da ordenação.
+            'data' => $r->performed_at ?? $r->created_at,
+            'registro' => $r,
+        ]);
+
+        return $atendimentos->concat($dentes)->sortByDesc('data')->values();
     }
 
     public function editar(int $scheduleId)

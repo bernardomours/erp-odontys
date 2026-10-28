@@ -21,6 +21,20 @@
         </div>
     @endif
 
+    @if(session('status'))
+        <div class="bg-emerald-50 text-emerald-700 border border-emerald-100 rounded-xl px-4 py-3 text-sm font-medium">
+            {{ session('status') }}
+        </div>
+    @endif
+
+    {{-- Quitado não tem o que receber; o histórico fica na lista de parcelas. --}}
+    @if($revenue->pendingAmount() > 0)
+        <x-painel-recebimento
+            :revenue="$revenue"
+            :itens="$this->itensEmAberto"
+            :recebendo="$recebendo" />
+    @endif
+
     <!-- Parcelas -->
     <x-installment-list :installments="$revenue->installments" :payable="$revenue" acao="Receber" />
 

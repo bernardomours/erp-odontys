@@ -3,6 +3,7 @@
 namespace App\Livewire\Orcamentos;
 
 use App\Livewire\Concerns\ManagesTreatmentPlanItems;
+use App\Livewire\Concerns\RegistraRecebimento;
 use App\Models\FinancialCategory;
 use App\Models\Revenue;
 use App\Models\TreatmentPlan;
@@ -16,7 +17,7 @@ use Livewire\Component;
 #[Layout('layouts.app')]
 class Edit extends Component
 {
-    use ManagesTreatmentPlanItems;
+    use ManagesTreatmentPlanItems, RegistraRecebimento;
 
     #[Locked]
     public int $planId;
@@ -81,6 +82,19 @@ class Edit extends Component
             ->where('is_active', true)
             ->orderBy('name')
             ->get(['id', 'name']);
+    }
+
+    /**
+     * A entrada deste orçamento — só existe depois de aprovado.
+     *
+     * Antes da aprovação não há saldo a receber: o orçamento ainda é proposta,
+     * e receber por ele criaria dinheiro sem lançamento no caixa. O trait
+     * aborta com 404 quando isto volta null, então o painel não é alcançável
+     * nem por requisição forjada.
+     */
+    protected function revenueDoRecebimento(): ?Revenue
+    {
+        return $this->plan->revenue;
     }
 
     public function isInstallment(): bool

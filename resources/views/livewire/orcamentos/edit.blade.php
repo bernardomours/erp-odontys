@@ -136,7 +136,14 @@
                 <div>
                     <div class="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-1">Lançamento gerado</div>
                     <div class="text-sm text-gray-900">
-                        {{ $plan->revenue->payment_plan }} ·
+                        {{ $plan->revenue->payment_plan }}
+                        @if($plan->revenue->paidInstallmentsCount() > 0)
+                            {{-- A contagem é derivada aqui, e não gravada no rótulo: condição
+                                 de pagamento é o que foi acertado, não um número que cresce. --}}
+                            <span class="text-gray-400">· {{ $plan->revenue->paidInstallmentsCount() }}
+                                {{ $plan->revenue->paidInstallmentsCount() === 1 ? 'recebimento' : 'recebimentos' }}</span>
+                        @endif
+                        <span class="text-gray-400">·</span>
                         <span class="tabular-nums">R$ {{ number_format($plan->revenue->total_amount, 2, ',', '.') }}</span>
                         <span class="text-gray-400">·</span>
                         <span class="text-green-700 tabular-nums">R$ {{ number_format($plan->revenue->paidAmount(), 2, ',', '.') }} recebido</span>
@@ -240,9 +247,30 @@
             </table>
 
             <p class="px-6 py-3 border-t border-gray-100 bg-gray-50 text-xs text-gray-500">
-                Estes atendimentos já estão pagos no orçamento — ao concluí-los, o material sai do estoque
+                Estes atendimentos já estão faturados no orçamento — ao concluí-los, o material sai do estoque
                 normalmente, mas não há novo faturamento.
             </p>
         </div>
+    @endif
+
+    {{--
+        Receber fica aqui, logo abaixo da execução, porque é aqui que ela está.
+
+        O orçamento é lançado inteiro e o paciente paga conforme os
+        procedimentos acontecem — R$ 550 numa visita, R$ 150 na outra. A
+        dentista acabou de olhar o que foi feito nesta tela; mandá-la abrir o
+        Financeiro para registrar o que recebeu é o caminho que não se percorre,
+        e aí o pagamento não entra no sistema.
+
+        Mesmo painel e mesmo código da tela da entrada (trait
+        `RegistraRecebimento`): conta de dinheiro em duas cópias diverge no
+        primeiro ajuste.
+    --}}
+    @if($approved && $plan->revenue && $plan->revenue->pendingAmount() > 0)
+        <x-painel-recebimento
+            :revenue="$plan->revenue"
+            :itens="$this->itensEmAberto"
+            :recebendo="$recebendo"
+            titulo="Receber do paciente" />
     @endif
 </div>
